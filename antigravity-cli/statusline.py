@@ -1,114 +1,99 @@
 #!/usr/bin/env python3
-"""Custom status line for Antigravity CLI (agy).
+"""Two-line status for Antigravity CLI. No optional packages or session files."""
 
-Displays:
-  Line 1: Agent state, model, context window usage bar, mode/vcs/tasks/cost
-  Line 2: Quota limits (weekly, 5h/hourly, credits, etc.) with remaining % and reset countdown
-"""
-
+from datetime import datetime, timezone
 import json
+import math
 import os
 import re
 import sys
-
-# ─── ANSI Colors (Standard 16-color palette) ─────────────────────────────────
-R = "\033[0m"
-B = "\033[1m"
-D = "\033[2m"
-
-FG_RED = "\033[31m"
-FG_GREEN = "\033[32m"
-FG_YELLOW = "\033[33m"
-FG_BLUE = "\033[34m"
-FG_MAGENTA = "\033[35m"
-FG_CYAN = "\033[36m"
-FG_WHITE = "\033[37m"
-
-FG_GRAY = "\033[90m"
-FG_BRIGHT_RED = "\033[91m"
-FG_BRIGHT_GREEN = "\033[92m"
-FG_BRIGHT_YELLOW = "\033[93m"
-FG_BRIGHT_BLUE = "\033[94m"
-FG_BRIGHT_MAGENTA = "\033[95m"
-FG_BRIGHT_CYAN = "\033[96m"
-FG_BRIGHT_WHITE = "\033[97m"
-
-SEP = f"{FG_WHITE} │ {R}"
+import unicodedata
 
 
-def fmt_duration(seconds):
-    """Format seconds into compact countdown string like 6d11h, 4h32m, 45m."""
+DUMB = os.environ.get("TERM") == "dumb"
+ASCII = DUMB or os.environ.get("STATUSLINE_ASCII") == "1"
+COLOR = not DUMB and not os.environ.get("NO_COLOR")
+ANSI = re.compile(r"\033\[[0-9;]*m")
+
+
+def style(text, code, bold=False):
+    if not COLOR:
+        return text
+    weight = "\033[1m" if bold else ""
+    return f"\033[{code}m{weight}{text}\033[0m"
+
+
+SEP = style(" | " if ASCII else " │ ", 37)
+
+
+def clean(value):
+    if not isinstance(value, str):
+        return ""
+    # Keep a payload or a directory name from adding extra rows or terminal codes.
+    value = "".join(c for c in value if unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Zl", "Zp"})
+    return value.encode("ascii", "replace").decode("ascii") if ASCII else value
+
+
+def width(text):
+    # Count wide glyphs twice and conservatively charge one cell for combining marks.
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in ANSI.sub("", text))
+
+
+def obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def number(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    try:
+        result = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def columns(*values):
+    for value in values:
+        if (isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 99999):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}", value) and int(value):
+            return int(value)
+    return 100
+
+
+def duration(info):
+    seconds = number(info.get("reset_in_seconds"))
     if seconds is None:
-        return ""
-    try:
-        s = int(seconds)
-    except (TypeError, ValueError):
-        return ""
-    if s <= 0:
+        stamp = info.get("reset_time")
+        if not isinstance(stamp, str):
+            return ""
+        try:
+            reset = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if reset.tzinfo is None:
+                return ""
+            seconds = (reset - datetime.now(timezone.utc)).total_seconds()
+        except (ValueError, OverflowError):
+            return ""
+    if seconds <= 0:
         return "now"
-    days, rem = divmod(s, 86400)
-    hours, rem = divmod(rem, 3600)
-    mins, secs = divmod(rem, 60)
-    if days > 0:
-        return f"{days}d{hours}h" if hours else f"{days}d"
-    if hours > 0:
-        return f"{hours}h{mins}m" if mins else f"{hours}h"
-    if mins > 0:
-        return f"{mins}m"
-    return f"{secs}s"
+    days, rest = divmod(int(seconds), 86400)
+    hours, rest = divmod(rest, 3600)
+    mins, secs = divmod(rest, 60)
+    if days:
+        return f"{days}d" + (f"{hours}h" if hours else "")
+    if hours:
+        return f"{hours}h" + (f"{mins}m" if mins else "")
+    return f"{mins}m" if mins else f"{secs}s"
 
 
-def fmt_tokens(n):
-    """Format token count compactly (e.g. 142k, 1.0M)."""
-    try:
-        n = int(n)
-    except (TypeError, ValueError):
-        return "0"
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.1f}M"
-    if n >= 1_000:
-        return f"{n / 1_000:.0f}k"
-    return str(n)
-
-
-def quota_color(pct):
-    """Color based on remaining percentage (higher is healthier)."""
-    if pct <= 15:
-        return FG_BRIGHT_RED
-    if pct <= 40:
-        return FG_BRIGHT_YELLOW
-    return FG_BRIGHT_GREEN
-
-
-def usage_color(pct):
-    """Color based on used percentage (lower is healthier)."""
-    if pct >= 85:
-        return FG_BRIGHT_RED
-    if pct >= 60:
-        return FG_BRIGHT_YELLOW
-    return FG_BRIGHT_CYAN
-
-
-def make_bar(pct, width=10, color=FG_BRIGHT_CYAN):
-    pct = max(0.0, min(100.0, float(pct)))
-    filled = int(pct * width / 100.0)
-    rem = (pct * width) % 100.0
-    chars = []
-    for i in range(width):
-        if i < filled:
-            chars.append("█")
-        elif i == filled and pct > 0:
-            if rem >= 75:
-                chars.append("▓")
-            elif rem >= 50:
-                chars.append("▒")
-            elif rem >= 25:
-                chars.append("░")
-            else:
-                chars.append("·")
-        else:
-            chars.append("·")
-    return f"{color}{''.join(chars)}{R}"
+def make_bar(pct):
+    units = int(pct * 0.4)
+    full, part = divmod(units, 4)
+    partial = "." if ASCII else "·░▒▓"[part]
+    bar = ("#" if ASCII else "█") * full
+    return (bar + partial)[:10].ljust(10, "." if ASCII else "·")
 
 
 def format_bucket_label(bucket_id, all_ids):
@@ -192,134 +177,129 @@ def bucket_sort_key(item):
 
 def render_quota_line(quota, cols):
     if not isinstance(quota, dict) or not quota:
-        return f"{FG_CYAN}Quota:{R} {FG_WHITE}syncing... (run /usage to refresh){R}"
-
-    items = [
-        (k, v)
-        for k, v in quota.items()
-        if isinstance(v, dict) and not v.get("disabled", False)
-    ]
+        hint = "syncing... (run /usage to refresh)"
+        for text in (hint, "syncing...", "--"):
+            line = style("Quota:", 36) + " " + style(text, 37)
+            if width(line) <= cols:
+                return line
+        return ""
+    items = sorted(((key, info) for key, info in quota.items()
+                    if isinstance(info, dict) and not info.get("disabled")), key=bucket_sort_key)
     if not items:
-        return f"{FG_CYAN}Quota:{R} {FG_WHITE}none{R}"
+        return style("Quota:", 36) + " " + style("none", 37) if cols >= 11 else ""
 
-    items.sort(key=bucket_sort_key)
-    all_ids = [k for k, _ in items]
-    compact = cols < 90
-
-    parts = []
-    for bid, info in items:
-        label = format_bucket_label(bid, all_ids)
-        rem_frac = info.get("remaining_fraction")
-        rem_amt = info.get("remaining_amount")
-        reset_sec = info.get("reset_in_seconds")
-
-        if rem_frac is not None:
-            pct = max(0.0, min(100.0, float(rem_frac) * 100.0))
-            col = quota_color(pct)
-            val_str = f"{col}{B}{pct:.0f}%{R}"
-        elif rem_amt is not None:
-            val_str = f"{FG_BRIGHT_CYAN}{B}{rem_amt}{R}"
+    ids = [key for key, _ in items]
+    buckets = []
+    for key, info in items:
+        label = clean(format_bucket_label(key, ids)) or "?"
+        fraction = number(info.get("remaining_fraction"))
+        amount = info.get("remaining_amount")
+        if fraction is not None:
+            pct = max(0, min(100, fraction * 100))
+            val = style(f"{pct:.0f}%", 91 if pct <= 15 else 93 if pct <= 40 else 92, True)
+        elif isinstance(amount, str) and clean(amount):
+            val = style(clean(amount), 96, True)
+        elif number(amount) is not None:
+            val = style(str(amount), 96, True)
         else:
-            val_str = f"{FG_WHITE}--{R}"
+            val = style("--", 37)
+        reset = duration(info)
+        timer = ""
+        if reset:
+            timer = " " + style(f"({reset})" if ASCII or cols < 90 else "↻" + reset, 36)
+        buckets.append((style(label, 97), val, timer))
 
-        reset_str = fmt_duration(reset_sec)
-        if reset_str:
-            if compact:
-                parts.append(f"{FG_BRIGHT_WHITE}{label}{R} {val_str} {FG_CYAN}({reset_str}){R}")
-            else:
-                parts.append(f"{FG_BRIGHT_WHITE}{label}{R} {val_str} {FG_CYAN}↻{reset_str}{R}")
-        else:
-            parts.append(f"{FG_BRIGHT_WHITE}{label}{R} {val_str}")
-
-    return f"{FG_CYAN}Quota{R} " + SEP.join(parts)
+    prefix = style("Quota", 36) + " "
+    # Show all balances before dropping any bucket. Never truncate a percentage.
+    for with_time, sep, head in [(True, SEP, prefix), (False, SEP, prefix), (False, " ", "")]:
+        parts = [label + " " + value + (timer if with_time else "")
+                 for label, value, timer in buckets]
+        line = head + sep.join(parts)
+        if width(line) <= cols:
+            return line
+    visible = []
+    for part in parts:
+        candidate = visible + [part]
+        more = len(parts) - len(candidate)
+        if width(" ".join(candidate) + f" +{more}") <= cols:
+            visible = candidate
+    if visible:
+        return " ".join(visible) + f" +{len(parts) - len(visible)}"
+    if len(parts) == 1:
+        value = buckets[0][1]
+        if width(value) <= cols:
+            return value
+    remaining = f"+{len(parts)}"
+    return remaining if len(remaining) <= cols else ""
 
 
 def render_main_line(data, cols):
-    parts = []
-
-    # 1. Agent state
-    state = data.get("agent_state") or "idle"
-    state_map = {
-        "idle": f"{FG_BRIGHT_GREEN}{B}● READY{R}",
-        "working": f"{FG_BRIGHT_CYAN}{B}⚙ WORK{R}",
-        "tool_use": f"{FG_BRIGHT_MAGENTA}{B}⚡ TOOL{R}",
-        "reviewing": f"{FG_BRIGHT_YELLOW}{B}◈ REVIEW{R}",
-        "error": f"{FG_BRIGHT_RED}{B}✖ ERR{R}",
-        "initializing": f"{FG_GRAY}{B}◌ INIT{R}",
-        "authenticating": f"{FG_BRIGHT_YELLOW}{B}🔑 AUTH{R}",
+    states = {
+        "idle": ("●", "READY", 92), "working": ("⚙", "WORK", 96),
+        "tool_use": ("⚡", "TOOL", 95), "reviewing": ("◈", "REVIEW", 93),
+        "error": ("✖", "ERR", 91), "initializing": ("◌", "INIT", 90),
+        "authenticating": ("🔑", "AUTH", 93),
     }
-    parts.append(state_map.get(state, f"{FG_WHITE}{B}● {state.upper()}{R}"))
+    state = clean(data.get("agent_state")) or "idle"
+    icon, label, code = states.get(state, ("●", state.upper(), 37))
+    status = style(label if ASCII else f"{icon} {label}", code, True)
+    model = obj(data.get("model"))
+    name = clean(model.get("display_name")) or clean(model.get("id"))
+    mode = clean(data.get("cycle_mode"))
+    directory = clean(obj(data.get("workspace")).get("current_dir")) or clean(data.get("cwd"))
+    folder = directory.replace("\\", "/").rstrip("/").split("/")[-1]
+    agents = data.get("subagents")
+    running = sum(obj(s).get("status") == "running" for s in agents) if isinstance(agents, list) else 0
+    tasks = int(number(data.get("task_count")) or 0)
+    cost = number(obj(data.get("cost")).get("total_usd")) or 0
+    ctx = number(obj(data.get("context_window")).get("used_percentage"))
+    context = small = tiny = ""
+    if ctx is not None and 0 <= ctx <= 100:
+        ctx_color = 91 if ctx >= 85 else 93 if ctx >= 60 else 96
+        tiny = style(f"{ctx:.0f}%", ctx_color)
+        small = style("CTX", 37) + " " + tiny
+        context = (style(make_bar(ctx), ctx_color) + " " + style(f"{ctx:.1f}%", ctx_color)
+                   if cols >= 95 else small)
 
-    # 2. Model
-    model = data.get("model") or {}
-    model_name = model.get("display_name") or model.get("id") or ""
-    if model_name:
-        parts.append(f"{FG_BRIGHT_MAGENTA}{model_name}{R}")
-
-    # 3. Context window
-    ctx = data.get("context_window") or {}
-    used_pct = ctx.get("used_percentage")
-    if used_pct is not None:
-        u_col = usage_color(float(used_pct))
-        if cols >= 95:
-            bar = make_bar(used_pct, width=10, color=u_col)
-            parts.append(f"{bar} {u_col}{float(used_pct):.1f}%{R}")
-        else:
-            parts.append(f"{FG_WHITE}CTX{R} {u_col}{float(used_pct):.0f}%{R}")
-
-    # 4. Cycle mode (plan / auto / accept-edits)
-    cycle_mode = data.get("cycle_mode")
-    if cycle_mode:
-        mode_colors = {
-            "plan": FG_BRIGHT_BLUE,
-            "auto": FG_BRIGHT_GREEN,
-            "accept-edits": FG_BRIGHT_YELLOW,
-        }
-        mc = mode_colors.get(cycle_mode, FG_WHITE)
-        parts.append(f"{mc}[{cycle_mode}]{R}")
-
-    # 5. Workspace folder (compact)
-    ws = data.get("workspace") or {}
-    cur_dir = ws.get("current_dir") or data.get("cwd") or ""
-    if cur_dir and cols >= 85:
-        folder = os.path.basename(cur_dir.rstrip("/")) or cur_dir
-        parts.append(f"{FG_BRIGHT_BLUE}{folder}{R}")
-
-    # 6. Running subagents / tasks
-    subagents = data.get("subagents") or []
-    running_sub = sum(1 for s in subagents if isinstance(s, dict) and s.get("status") == "running")
-    task_count = data.get("task_count") or 0
+    # Preserve state and context while shedding less important complete fields.
     extras = []
-    if running_sub > 0:
-        extras.append(f"{FG_BRIGHT_CYAN}sub:{running_sub}{R}")
-    if task_count > 0:
-        extras.append(f"{FG_BRIGHT_YELLOW}bg:{task_count}{R}")
-    if extras:
-        parts.append(" ".join(extras))
-
-    # 7. Estimated cost (if present)
-    cost = data.get("cost") or {}
-    total_usd = cost.get("total_usd")
-    if total_usd is not None and float(total_usd) > 0 and cols >= 100:
-        parts.append(f"{FG_WHITE}${float(total_usd):.2f}{R}")
-
-    return SEP.join(parts)
+    if running:
+        extras.append(style(f"sub:{running}", 96))
+    if tasks > 0:
+        extras.append(style(f"bg:{tasks}", 93))
+    fields = {
+        "state": status,
+        "model": style(name, 95) if name else "",
+        "ctx": context,
+        "mode": style(f"[{mode}]", {"plan": 94, "auto": 92, "accept-edits": 93}.get(mode, 37)) if mode else "",
+        "dir": style(folder, 94) if folder and cols >= 85 else "",
+        "tasks": " ".join(extras),
+        "cost": style(f"${cost:.2f}", 37) if cost > 0 and cols >= 100 else "",
+    }
+    for key in ("", "cost", "dir", "ctx", "mode", "tasks", "model"):
+        if key:
+            fields[key] = small if key == "ctx" else ""
+        line = SEP.join(part for part in fields.values() if part)
+        if width(line) <= cols:
+            return line
+    for line in (" ".join(filter(None, (style(label, code, True), small))), small, tiny, label):
+        if line and width(line) <= cols:
+            return line
+    return ""
 
 
 def main():
-    raw = sys.stdin.read().strip()
-    if not raw:
-        return
     try:
-        data = json.loads(raw)
-    except Exception:
+        data = json.loads(sys.stdin.buffer.read())
+    except (ValueError, RecursionError):
         return
-
-    cols = int(data.get("terminal_width") or 100)
-    line1 = render_main_line(data, cols)
-    line2 = render_quota_line(data.get("quota"), cols)
-    print(line1)
-    print(line2)
+    if not isinstance(data, dict):
+        return
+    cols = columns(os.environ.get("STATUSLINE_WIDTH"), data.get("terminal_width"),
+                   os.environ.get("COLUMNS"))
+    lines = [render_main_line(data, cols), render_quota_line(data.get("quota"), cols)]
+    output = "".join(line + "\n" for line in lines if line)
+    sys.stdout.buffer.write(output.encode("utf-8"))
 
 
 if __name__ == "__main__":

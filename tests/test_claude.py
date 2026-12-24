@@ -1,10 +1,12 @@
 """Offline tests with a fixed clock and an isolated home."""
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -14,6 +16,8 @@ SCRIPT = ROOT / "claude-code" / "statusline.sh"
 NOW = 1800000000
 
 
+@unittest.skipUnless(os.name == "posix" and shutil.which("jq") and shutil.which("git"),
+                     "Bash tests require a POSIX system, jq and git")
 class ClaudeStatusLineTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -34,9 +38,9 @@ class ClaudeStatusLineTests(unittest.TestCase):
             "NO_COLOR": "1",
         }
 
-    def render(self, payload, **options):
+    def render(self, payload, script=SCRIPT, **options):
         result = subprocess.run(
-            [str(SCRIPT)], input=json.dumps(payload), text=True,
+            [str(script)], input=json.dumps(payload), encoding="utf-8",
             env={**self.env, **options}, cwd=self.home,
             capture_output=True, check=True, timeout=5,
         )
@@ -91,14 +95,48 @@ class ClaudeStatusLineTests(unittest.TestCase):
     def test_readme_settings(self):
         doc = SCRIPT.with_name("README.md").read_text(encoding="utf-8")
         blocks = re.findall(r"```json\n(.*?)\n```", doc, re.S)
-        self.assertEqual(len(blocks), 2)
+        self.assertGreaterEqual(len(blocks), 2)
         for block in blocks:
             entry = json.loads(block)["statusLine"]
             self.assertEqual(entry["type"], "command")
-            self.assertIn(str(SCRIPT.relative_to(ROOT)), entry["command"])
+            self.assertRegex(entry["command"], r"claude-code/(statusline\.sh|claude_statusline\.py)")
 
     def test_legacy_path(self):
-        self.assertTrue((ROOT / "statusline.sh").samefile(SCRIPT))
+        data = {"model": {"display_name": "Sonnet"}, "context_window": {"used_percentage": 34}}
+        self.assertEqual(self.render(data, ROOT / "statusline.sh"), self.render(data))
+
+    def test_missing_jq_uses_portable_entry(self):
+        only_python = self.home / "python bin"
+        only_python.mkdir()
+        (only_python / "python3").symlink_to(sys.executable)
+        data = {"model": {"display_name": "Demo"}, "rate_limits": {"five_hour": {"used_percentage": 0}}}
+        for script in (SCRIPT, ROOT / "statusline.sh"):
+            result = self.render(data, script, PATH=str(only_python))
+            self.assertEqual(result, "Demo | 5h: 0%")
+        self.assertEqual(self.render(data, PATH=""), "")
+
+    def test_exported_dumb_and_ascii_options(self):
+        sample = {"model": {"id": "示例"}, "rate_limits": {
+            "five_hour": {"used_percentage": 2, "resets_at": NOW + 60}}}
+        result = self.render(sample, TERM="dumb", NO_COLOR="")
+        self.assertEqual(result, "?? | 5h: 2% -> 1m")
+        self.assertEqual(result, self.render(sample, STATUSLINE_ASCII="1"))
+        self.assertIn("示例", self.render(sample))
+
+    def test_terminal_width_and_payload_variations(self):
+        data = {"model": {"display_name": "很长的名字" * 10}, "effort": [],
+                "context_window": {"used_percentage": 34},
+                "rate_limits": {"five_hour": {"used_percentage": 17, "resets_at": NOW + 300},
+                                "seven_day": {"used_percentage": 60, "resets_at": NOW + 3600}}}
+        for width in [4, 9, 24, 40, 80, 120]:
+            actual = self.render(data, COLUMNS=str(width), NO_COLOR="")
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", actual)
+            self.assertLessEqual(len(plain.encode("utf-8")), width - 4)
+            if width >= 24:
+                for s in ["34%", "17%", "60%"]:
+                    self.assertIn(s, plain)
+        self.assertEqual(self.render(data, STATUSLINE_WIDTH="020", COLUMNS="8"), "C34% 5h:17% W:60%")
+        self.assertEqual(self.render({"model": [], "rate_limits": "?"}), "")
 
     def test_git_changes_and_detached_head(self):
         repo = self.home / "test repo"
