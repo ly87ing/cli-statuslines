@@ -1,44 +1,60 @@
-# Claude Statusline
+# CLI Statuslines
 
-A single Bash script for [Claude Code's status line](https://code.claude.com/docs/en/statusline). See the current model, effort, context usage, Git changes and time until your usage limits reset.
+Local status line scripts for [Claude Code](https://code.claude.com/docs/en/statusline) and [Antigravity CLI](https://antigravity.google/docs/cli/statusline/). Each script reads a JSON snapshot on stdin, prints its display, and exits. Neither script calls an API, polls for updates, launches an AI client, or saves a session.
+
+| Client | Script | Quota numbers | Requirements |
+| --- | --- | --- | --- |
+| [Claude Code](#claude-code) | [statusline.sh](statusline.sh) | **Used** over 5 hours and 7 days | Bash 3.2+, [jq](https://jqlang.org/), date, optional Git |
+| [Antigravity CLI](#antigravity-cli) | [statusline.py](statusline.py) | **Remaining** in each quota bucket | Python 3.9+ standard library |
+
+Both displays show **context used**. The quota percentages move in opposite directions.
+
+**Claude Code**
 
 ```text
 Sonnet (high) | Ctx: 34% | ⎇ main | (+12,-3) | 5h: 17% → 2h 14m | Wk: 60% → 3d 4h
 ```
 
-The script makes **no API calls**. It reads the JSON Claude Code supplies on standard input and exits after each render. It never launches Claude, polls a usage endpoint, or stores session data.
+**Antigravity CLI**
+
+```text
+⚙ WORK │ Gemini Pro │ ███▒······ 35.0% │ [plan] │ demo │ sub:1 bg:2 │ $0.36
+Quota 5h 84% ↻2h14m │ Weekly 72% ↻3d4h
+```
+
+On a narrow terminal, the same input fits into a shorter display.
+
+```text
+⚙ WORK │ Gemini Pro │ CTX 35% │ [plan] │ sub:1 bg:2
+Quota 5h 84% (2h14m) │ Weekly 72% (3d4h)
+```
 
 ## Install
 
-Requires Bash 3.2 or newer, [jq](https://jqlang.org/) and `date`. Git is optional for rendering. Keep the checkout outside your Claude configuration directory.
+Clone once, outside both clients' configuration directories. Each script works on its own.
 
 ```sh
-git clone https://github.com/ly87ing/claude-statusline.git "$HOME/.local/share/claude-statusline"
+git clone https://github.com/ly87ing/cli-statuslines.git "$HOME/.local/share/cli-statuslines"
+cd "$HOME/.local/share/cli-statuslines"
 ```
 
-Try it with sample data in your terminal. This works without a Claude session.
+If you already installed `claude-statusline`, keep your existing checkout and settings. The Bash script is still at the repository root. To update the remote, run `git remote set-url origin https://github.com/ly87ing/cli-statuslines.git` from the old checkout. In the examples below, substitute your existing checkout path for `$HOME/.local/share/cli-statuslines`.
 
-```sh
-echo '{"model":{"display_name":"Sonnet"},"effort":{"level":"high"},"context_window":{"used_percentage":34},"rate_limits":{"five_hour":{"used_percentage":17}}}' |
-  bash "$HOME/.local/share/claude-statusline/statusline.sh"
-echo
-```
+Choose the entry for your client. Merge it into the existing settings file, keeping your other keys. To undo the change, remove that entry or restore your previous one.
 
-Merge the `statusLine` entry into your existing `~/.claude/settings.json`. Keep any other settings. If you already have a status line, save its entry so you can restore it later.
+## Claude Code
+
+Use this entry in `~/.claude/settings.json`.
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "bash \"$HOME/.local/share/claude-statusline/statusline.sh\"",
+    "command": "bash \"$HOME/.local/share/cli-statuslines/statusline.sh\"",
     "padding": 0
   }
 }
 ```
-
-To disable it, remove just this entry or restore your previous one.
-
-## What the script reads
 
 | Display | Source |
 | --- | --- |
@@ -57,7 +73,7 @@ To skip all Git commands, set `STATUSLINE_GIT=0` in the status line command.
 {
   "statusLine": {
     "type": "command",
-    "command": "STATUSLINE_GIT=0 bash \"$HOME/.local/share/claude-statusline/statusline.sh\"",
+    "command": "STATUSLINE_GIT=0 bash \"$HOME/.local/share/cli-statuslines/statusline.sh\"",
     "padding": 0
   }
 }
@@ -65,9 +81,75 @@ To skip all Git commands, set `STATUSLINE_GIT=0` in the status line command.
 
 Set `NO_COLOR=1` to disable ANSI colors. Both options can be combined.
 
+## Antigravity CLI
+
+Use this entry in `~/.gemini/antigravity-cli/settings.json`.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "python3 -I -B -S \"$HOME/.local/share/cli-statuslines/statusline.py\"",
+    "enabled": true
+  }
+}
+```
+
+The Python renderer gets all its data from stdin. It extracts the folder name from a string and reads no workspace files, settings or credentials.
+
+| Item | How to read it |
+| --- | --- |
+| Context | Percentage used. The bar turns yellow at 60% and red at 85%. |
+| Tasks | `sub` counts running subagents. `bg` shows the background task count. |
+| Cost | Estimated USD supplied by the CLI, shown on wide terminals when positive. |
+| Quota | Each enabled bucket shows the fraction remaining as a percentage or the remaining amount. Yellow means 40% or less remains, red means 15% or less. |
+| Countdown | Formatted from `reset_in_seconds`. It updates when the CLI supplies a new snapshot. |
+
+If quota data is absent, the text suggesting `/usage` is only a hint. The script never runs that command. Antigravity CLI handles its own network traffic independently.
+
+## Offline previews
+
+Run these examples from the checkout in a UTF-8 terminal. Both use fictional values and work without a live session.
+
+### Claude Code sample
+
+```sh
+echo '{"model":{"display_name":"Sonnet"},"effort":{"level":"high"},"context_window":{"used_percentage":34},"rate_limits":{"five_hour":{"used_percentage":17}}}' |
+  bash statusline.sh
+echo
+```
+
+### Antigravity CLI sample
+
+```sh
+python3 -I -B -S statusline.py <<'JSON'
+{
+  "agent_state": "working",
+  "model": {"display_name": "Gemini Pro"},
+  "context_window": {"used_percentage": 35},
+  "cycle_mode": "plan",
+  "workspace": {"current_dir": "/sample/demo"},
+  "subagents": [{"status": "running"}],
+  "task_count": 2,
+  "cost": {"total_usd": 0.36},
+  "terminal_width": 110,
+  "quota": {
+    "gemini-5h": {"remaining_fraction": 0.84, "reset_in_seconds": 8040},
+    "gemini-weekly": {"remaining_fraction": 0.72, "reset_in_seconds": 273600}
+  }
+}
+JSON
+```
+
 ## Tests
 
-Run `python3 tests/test_statusline.py` from this checkout with Python 3.9+ and Git. The tests use synthetic JSON, a temporary home and a local test repository.
+Run both suites with Python 3.9+, Bash, jq and Git.
+
+```sh
+python3 -B -m unittest discover -s tests -v
+```
+
+The tests use synthetic input, a temporary home and a disposable local repository. A Python audit hook checks for file access, network calls and subprocesses during Antigravity rendering.
 
 ## License
 

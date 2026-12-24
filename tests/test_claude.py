@@ -13,7 +13,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "statusline.sh"
 NOW = 1800000000
 
 
-class StatusLineTests(unittest.TestCase):
+class ClaudeStatusLineTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -89,6 +89,7 @@ class StatusLineTests(unittest.TestCase):
 
     def test_readme_settings(self):
         doc = SCRIPT.with_name("README.md").read_text(encoding="utf-8")
+        doc = doc.split("## Claude Code\n", 1)[1].split("\n## ", 1)[0]
         blocks = re.findall(r"```json\n(.*?)\n```", doc, re.S)
         self.assertTrue(blocks)
         for block in blocks:
