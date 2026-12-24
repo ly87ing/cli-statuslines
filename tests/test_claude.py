@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "statusline.sh"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "claude-code" / "statusline.sh"
 NOW = 1800000000
 
 
@@ -89,13 +90,15 @@ class ClaudeStatusLineTests(unittest.TestCase):
 
     def test_readme_settings(self):
         doc = SCRIPT.with_name("README.md").read_text(encoding="utf-8")
-        doc = doc.split("## Claude Code\n", 1)[1].split("\n## ", 1)[0]
         blocks = re.findall(r"```json\n(.*?)\n```", doc, re.S)
-        self.assertTrue(blocks)
+        self.assertEqual(len(blocks), 2)
         for block in blocks:
             entry = json.loads(block)["statusLine"]
             self.assertEqual(entry["type"], "command")
-            self.assertIn(SCRIPT.name, entry["command"])
+            self.assertIn(str(SCRIPT.relative_to(ROOT)), entry["command"])
+
+    def test_legacy_path(self):
+        self.assertTrue((ROOT / "statusline.sh").samefile(SCRIPT))
 
     def test_git_changes_and_detached_head(self):
         repo = self.home / "test repo"

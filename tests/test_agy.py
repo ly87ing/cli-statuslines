@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "statusline.py"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "antigravity-cli" / "statusline.py"
 README = SCRIPT.with_name("README.md").read_text(encoding="utf-8")
 
 # Scope the audit hook to one child. Loading the script and stdlib needs file access.
@@ -51,17 +52,19 @@ class AgyStatusLineTests(unittest.TestCase):
         return re.sub(r"\x1b\[[0-9;]*m", "", result.stdout).rstrip()
 
     def test_readme_settings(self):
-        section = README.split("## Antigravity CLI\n", 1)[1].split("\n## ", 1)[0]
-        entry = json.loads(section.split("```json\n")[1].split("```")[0])["statusLine"]
+        entry = json.loads(README.split("```json\n")[1].split("```")[0])["statusLine"]
         self.assertTrue(entry["enabled"])
         self.assertEqual(entry["type"], "command")
-        self.assertIn(SCRIPT.name, entry["command"])
+        self.assertIn(str(SCRIPT.relative_to(ROOT)), entry["command"])
+
+    def test_legacy_path(self):
+        self.assertTrue((ROOT / "statusline.py").samefile(SCRIPT))
 
     def test_wide_and_narrow_previews(self):
         data = json.loads(README.split("<<'JSON'\n", 1)[1].split("\nJSON", 1)[0])
         previews = re.findall(r"```text\n(.*?)\n```", README, re.S)
-        self.assertEqual(self.render(data), previews[1])
-        self.assertEqual(self.render({**data, "terminal_width": 70}), previews[2])
+        self.assertEqual(self.render(data), previews[0])
+        self.assertEqual(self.render({**data, "terminal_width": 70}), previews[1])
 
     def test_missing_quota_is_only_a_hint(self):
         self.assertEqual(self.render({}), "● READY\nQuota: syncing... (run /usage to refresh)")
